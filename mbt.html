@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Truck Day Wise Pivot</title>
+
+    <script src="https://cdn.jsdelivr.net/npm/exceljs/dist/exceljs.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js"></script>
+</head>
+
+<body style="font-family:Calibri;padding:20px;background:#f4f4f4;">
+
+<h2>Truck Day Wise Pivot Generator</h2>
+
+<input type="file" id="upload" />
+<button onclick="generatePivot()" style="padding:8px 15px;">Generate Excel</button>
+
+<script>
+
+async function generatePivot(){
+
+    const file = document.getElementById("upload").files[0];
+    if(!file){
+        alert("Please upload Excel file");
+        return;
+    }
+
+    const buffer = await file.arrayBuffer();
+
+    const inputWB = new ExcelJS.Workbook();
+    await inputWB.xlsx.load(buffer);
+
+    const inputSheet = inputWB.worksheets[0];
+
+    // Detect column numbers from header row
+    let headerRow = inputSheet.getRow(1);
+    let truckCol = null;
+    let dateCol = null;
+
+    headerRow.eachCell((cell, colNumber) => {
+        if(cell.value && cell.value.toString().trim().toUpperCase() === "TRUCK NO"){
+            truckCol = colNumber;
+        }
+        if(cell.value && cell.value.toString().trim().toUpperCase() === "BILLING DOC DATE"){
+            dateCol = colNumber;
+        }
+    });
+
+    if(!truckCol || !dateCol){
+        alert("Columns TRUCK NO or BILLING DOC DATE not found.");
+        return;
+    }
+
+    let pivot = {};
+    let daysSet = new Set();
+
+    inputSheet.eachRow((row, rowNumber) => {
+
+        if(rowNumber === 1) return;
+
+        let truck = row.getCell(truckCol).value;
+        let dateVal = row.getCell(dateCol).value;
+
+        if(!truck || !dateVal) return;
+
+        let date = new Date(dateVal);
+        if(isNaN(date)) return;
+
+        let day = date.getDate();
+        daysSet.add(day);
+
+        if(!pivot[truck]) pivot[truck] = {};
+        if(!pivot[truck][day]) pivot[truck][day] = 0;
+
+        pivot[truck][day]++;
+    });
+
+    if(Object.keys(pivot).length === 0){
+        alert("No data found to generate pivot.");
+        return;
+    }
+
+    let days = Array.from(daysSet).sort((a,b)=>a-b);
+
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("Truck Pivot");
+
+    let header = ["S.NO","Bulker", ...days, "Grand Total"];
+    ws.addRow(header);
+
+    // Header Style
+    ws.getRow(1).eachCell(cell => {
+        cell.font = { bold:true };
+        cell.fill = {
+            type:'pattern',
+            pattern:'solid',
+            fgColor:{argb:'FFD9D9D9'}
+        };
+    });
+
+    let colTotals = {};
+    days.forEach(d => colTotals[d] = 0);
+
+    let grandTotal = 0;
+    let sno = 1;
+
+    // -------- SORTING LOGIC START --------
+    let sortedData = [];
+
+    Object.keys(pivot).forEach(truck => {
+
+        let rowTotal = 0;
+        let rowValues = [];
+
+        days.forEach(day => {
+            let val = pivot[truck][day] || 0;
+            rowValues.push(val);
+            rowTotal += val;
+        });
+
+        sortedData.push({
+            truck: truck,
+            values: rowValues,
+            total: rowTotal
+        });
+
+        grandTotal += rowTotal;
+    });
+
+    // Sort by Grand Total Descending
+    sortedData.sort((a, b) => b.total - a.total);
+
+    // Add rows after sorting
+    sortedData.forEach(item => {
+
+        let rowData = [sno++, item.truck];
+
+        item.values.forEach((val, index) => {
+            rowData.push(val);
+            colTotals[days[index]] += val;
+        });
+
+        rowData.push(item.total);
+
+        ws.addRow(rowData);
+    });
+    // -------- SORTING LOGIC END --------
+
+    // Apply coloring
+    ws.eachRow((row, rowNumber) => {
+
+        if(rowNumber === 1) return;
+
+        row.eachCell((cell, colNumber) => {
+
+            if(colNumber > 2 && colNumber < header.length){
+
+                if(cell.value === 0){
+                    cell.fill = {
+                        type:'pattern',
+                        pattern:'solid',
+                        fgColor:{argb:'FFF4B183'}
+                    };
+                }
+                else if(cell.value === 1){
+                    cell.fill = {
+                        type:'pattern',
+                        pattern:'solid',
+                        fgColor:{argb:'FF92D050'}
+                    };
+                }
+            }
+        });
+    });
+
+    // Grand Total row
+    let totalRow = ["","Grand Total"];
+    days.forEach(day => totalRow.push(colTotals[day]));
+    totalRow.push(grandTotal);
+
+    let finalRow = ws.addRow(totalRow);
+    finalRow.font = { bold:true };
+    finalRow.eachCell(cell => {
+        cell.fill = {
+            type:'pattern',
+            pattern:'solid',
+            fgColor:{argb:'FFBDD7EE'}
+        };
+    });
+
+    ws.columns.forEach(col => col.width = 12);
+
+    const outBuffer = await wb.xlsx.writeBuffer();
+    saveAs(new Blob([outBuffer]), "Truck_DayWise_Pivot.xlsx");
+}
+
+</script>
+
+</body>
+</html>

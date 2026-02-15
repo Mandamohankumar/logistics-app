@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>MCW Data Run & Download</title>
+
+    <!-- SheetJS -->
+    <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+
+    <style>
+        body {
+            font-family: Arial;
+            background: #f4f6f8;
+            padding: 20px;
+        }
+        .box {
+            background: #fff;
+            padding: 20px;
+            border-radius: 8px;
+            max-width: 1200px;
+            box-shadow: 0 0 10px rgba(0,0,0,0.1);
+        }
+        button {
+            background: #2c3e50;
+            color: white;
+            padding: 10px 18px;
+            border: none;
+            cursor: pointer;
+            border-radius: 5px;
+            margin-right: 10px;
+            margin-top: 10px;
+        }
+        button:hover {
+            background: #1a252f;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 20px;
+            font-size: 12px;
+        }
+        th, td {
+            border: 1px solid #ccc;
+            padding: 6px;
+            text-align: center;
+        }
+        th {
+            background: #2c3e50;
+            color: white;
+        }
+    </style>
+</head>
+
+<body>
+
+<div class="box">
+    <h2>MCW – SAP Distance Processing</h2>
+
+    <label>Upload MCW.xlsx</label><br>
+    <input type="file" id="mcwFile"><br><br>
+
+    <label>Upload SAP.xlsx</label><br>
+    <input type="file" id="sapFile"><br><br>
+
+    <button onclick="runProcess()">RUN</button>
+    <button onclick="downloadExcel()">DOWNLOAD OUTPUT EXCEL</button>
+
+    <table id="outputTable"></table>
+</div>
+
+<script>
+let finalData = [];
+let sapMap = {};
+
+// ---------- Read Excel ----------
+function readExcel(file, callback) {
+    const reader = new FileReader();
+    reader.onload = e => {
+        const wb = XLSX.read(e.target.result, { type: 'binary' });
+        const sheet = wb.Sheets[wb.SheetNames[0]];
+        callback(XLSX.utils.sheet_to_json(sheet));
+    };
+    reader.readAsBinaryString(file);
+}
+
+// ---------- LEAD SLAB (UNCHANGED) ----------
+function leadSlab(d) {
+    if (d <= 50) return "0-50";
+    if (d <= 100) return "51-100";
+    if (d <= 150) return "101-150";
+    if (d <= 200) return "151-200";
+    if (d <= 250) return "201-250";
+    if (d <= 300) return "251-300";
+    if (d <= 350) return "301-350";
+    if (d <= 400) return "351-400";
+    if (d <= 450) return "401-450";
+    if (d <= 500) return "451-500";
+    if (d <= 550) return "501-550";
+    if (d <= 600) return "551-600";
+    if (d <= 650) return "601-650";
+    return "651-1000";
+}
+
+// ---------- UPDATED JUMP COUNT ----------
+function jumpCount(slab) {
+    switch (slab) {
+        case "0-50": return 10;
+        case "51-100": return 15;
+        case "101-150": return 20;
+        case "151-200": return 25;
+        case "201-250": return 30;
+        case "251-300": return 35;
+        case "301-350": return 40;
+        case "351-400": return 45;
+        case "401-450": return 50;
+        case "451-500": return 55;
+        case "501-550": return 60;
+        case "551-600": return 65;
+        case "601-650": return 70;
+        case "651-1000": return 75;
+        default: return 0;
+    }
+}
+
+// ---------- MAIN PROCESS ----------
+function runProcess() {
+    const mcwFile = document.getElementById("mcwFile").files[0];
+    const sapFile = document.getElementById("sapFile").files[0];
+
+    if (!mcwFile || !sapFile) {
+        alert("Please upload both MCW and SAP files");
+        return;
+    }
+
+    sapMap = {};
+    finalData = [];
+
+    readExcel(sapFile, sap => {
+        sap.forEach(r => {
+            if (!sapMap[r["Sales district"]]) {
+                sapMap[r["Sales district"]] = Number(r["Distance"]) || 0;
+            }
+        });
+
+        readExcel(mcwFile, mcw => {
+            finalData = mcw
+                .filter(r =>
+                    ["ANDHRA PRADESH", "TELANGANA"].includes(r.Region) &&
+                    r.Forwarder !== "OWN (ARRANGED BY CUSTOMER)" &&
+                    r["Material Type"] &&
+                    r["Material Type"] !== "LOOSE" &&
+                    !["EAST GODAVARI", "WEST GODAVARI"].includes(r.District) &&
+                    !r["Mother Site Entry"]
+                )
+                .map(r => {
+                    let sapDist = sapMap[r["Customer Code"]] || 0;
+                    let slab = leadSlab(sapDist);
+                    let jc = jumpCount(slab);
+                    let jumpCond = Number(r["Jump Count > 5 KM"]) < jc ? "Yes" : "No";
+                    let travelDiff = sapDist - Number(r["Onward Travel KM"] || 0);
+
+                    return {
+                        ...r,
+                        "SAP DISTANCE": sapDist,
+                        "Lead Slab": slab,
+                        "Jump count": jc,
+                        "Jump count condition": jumpCond,
+                        "TravelDist-SapDist": travelDiff
+                    };
+                })
+                .filter(r =>
+                    r["Jump count condition"] === "Yes" &&
+                    r["TravelDist-SapDist"] >= 15 &&
+                    r["Jump Count > 5 KM"] >= 10
+                );
+
+            displayTable(finalData);
+        });
+    });
+}
+
+// ---------- DISPLAY ----------
+function displayTable(data) {
+    const table = document.getElementById("outputTable");
+    table.innerHTML = "";
+    if (!data.length) return;
+
+    let headers = Object.keys(data[0]);
+    table.innerHTML += "<tr>" +
+        headers.map(h => `<th>${h}</th>`).join("") +
+        "</tr>";
+
+    data.forEach(r => {
+        table.innerHTML += "<tr>" +
+            headers.map(h => `<td>${r[h] ?? ""}</td>`).join("") +
+            "</tr>";
+    });
+}
+
+// ---------- DOWNLOAD ----------
+function downloadExcel() {
+    if (!finalData.length) {
+        alert("Please run the process first");
+        return;
+    }
+
+    const ws = XLSX.utils.json_to_sheet(finalData);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "MCW_FINAL_OUTPUT");
+    XLSX.writeFile(wb, "MCW_FINAL_OUTPUT.xlsx");
+}
+</script>
+
+</body>
+</html>
